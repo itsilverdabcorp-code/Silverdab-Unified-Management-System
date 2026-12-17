@@ -1,6 +1,4 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import html2canvas from "html2canvas";
-import jsPDF from "jspdf";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -728,6 +726,13 @@ export default function StatementFormPage({
       n.style.transform = "none";
     });
     try {
+      // Loaded on demand (web only): jspdf pulls in fast-png, which runs
+      // `new TextDecoder("latin1")` at import time and crashes Hermes on
+      // Android at app startup if imported at the top of a route file.
+      const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([
+        import("jspdf"),
+        import("html2canvas"),
+      ]);
       const pdf = new jsPDF({ unit: "px", format: [PAPER_W, PAPER_H] });
       for (let i = 0; i < nodes.length; i++) {
         const canvas = await html2canvas(nodes[i], {

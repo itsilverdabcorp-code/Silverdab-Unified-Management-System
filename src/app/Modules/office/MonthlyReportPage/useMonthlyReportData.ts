@@ -4,7 +4,13 @@
 // sync on how numbers are computed.
 
 import { useEffect, useState, useMemo, useCallback, useRef } from "react";
-import { ADUser, OfficeInventoryItem, StockTransaction } from "../../../../../types";
+import {
+  ADUser,
+  OfficeInventoryItem,
+  StockTransaction,
+  SupplyRequest,
+} from "../../../../../types";
+import { getAllSupplyRequests } from "../../../../services/supplyRequest";
 import {
   getAllInventoryItems,
   getAllStockTransactions,
@@ -43,6 +49,18 @@ export type MonthlyItemRow = {
   deliveryAmount: number;
   endingInventory: number;
   activityDots: ActivityDot[];
+};
+
+/** One employee's activity on one item within the selected month. */
+export type ItemRequester = {
+  key: string;
+  name: string;
+  /** Number of supply requests that included this item. */
+  requestCount: number;
+  /** Total quantity asked for. */
+  qtyRequested: number;
+  /** Quantity actually issued (requests that reached "resolved"). */
+  qtyIssued: number;
 };
 
 // ─── Constants ────────────────────────────────────────────────────────────
@@ -175,6 +193,60 @@ export function buildActivityDots(txs: StockTransaction[], yyyymm: string): Acti
   return dots;
 }
 
+// Requests the employee withdrew or that were turned down don't reflect real
+// demand from that person, so they're left out of the requester ranking.
+const EXCLUDED_REQUESTER_STATUSES = new Set(["cancelled", "rejected"]);
+
+/** Groups the selected month's supply requests by item, then by requester,
+ *  ranked by quantity requested (highest first). */
+export function buildRequestersByItem(
+  requests: SupplyRequest[],
+  yyyymm: string,
+): Record<string, ItemRequester[]> {
+  const byItem = new Map<string, Map<string, ItemRequester>>();
+
+  requests.forEach((r) => {
+    if (EXCLUDED_REQUESTER_STATUSES.has(r.status)) return;
+    if (normalizeDateString(r.createdAt).slice(0, 7) !== yyyymm) return;
+
+    const personKey = r.requestedById || `name:${r.requestedByName ?? ""}`;
+    r.items.forEach((i) => {
+      if (!i.itemId) return;
+      let people = byItem.get(i.itemId);
+      if (!people) {
+        people = new Map();
+        byItem.set(i.itemId, people);
+      }
+      let stat = people.get(personKey);
+      if (!stat) {
+        stat = {
+          key: personKey,
+          name: r.requestedByName || "Unknown",
+          requestCount: 0,
+          qtyRequested: 0,
+          qtyIssued: 0,
+        };
+        people.set(personKey, stat);
+      }
+      stat.requestCount += 1;
+      stat.qtyRequested += i.quantityRequested || 0;
+      if (r.status === "resolved")
+        stat.qtyIssued += i.quantityApproved ?? i.quantityRequested ?? 0;
+    });
+  });
+
+  const out: Record<string, ItemRequester[]> = {};
+  byItem.forEach((people, itemId) => {
+    out[itemId] = [...people.values()].sort(
+      (a, b) =>
+        b.qtyRequested - a.qtyRequested ||
+        b.requestCount - a.requestCount ||
+        a.name.localeCompare(b.name),
+    );
+  });
+  return out;
+}
+
 // ─── Export helpers ─────────────────────────────────────────────────────────
 
 function buildExcelCategories(
@@ -292,6 +364,7 @@ export function useMonthlyReportData({ user }: Props) {
   const [activityFilter, setActivityFilter] = useState<ActivityDot["type"][]>([]);
   const [items, setItems] = useState<OfficeInventoryItem[]>([]);
   const [transactions, setTransactions] = useState<StockTransaction[]>([]);
+  const [supplyRequests, setSupplyRequests] = useState<SupplyRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -304,12 +377,18 @@ export function useMonthlyReportData({ user }: Props) {
     setError("");
 
     try {
-      const [inv, txs] = await Promise.all([
+      const [inv, txs, reqs] = await Promise.all([
         getAllInventoryItems(),
         getAllStockTransactions(),
+        // Requester breakdown is a nice-to-have — never let it break the report.
+        getAllSupplyRequests().catch((err) => {
+          console.warn("MonthlyReportPage: could not load supply requests:", err);
+          return [] as SupplyRequest[];
+        }),
       ]);
       setItems(inv);
       setTransactions(txs);
+      setSupplyRequests(reqs);
     } catch (err) {
       console.error("MonthlyReportPage loadData failed:", err);
       setError("Couldn't load the latest data. Showing last known values.");
@@ -417,6 +496,11 @@ export function useMonthlyReportData({ user }: Props) {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [items, transactions, selectedMonth]);
 
+  const requestersByItem = useMemo(
+    () => buildRequestersByItem(supplyRequests, selectedMonth),
+    [supplyRequests, selectedMonth],
+  );
+
   const tabCounts = useMemo(() => {
     const counts: Record<string, number> = { all: monthlyRows.length };
     monthlyRows.forEach((r) => {
@@ -475,6 +559,7 @@ export function useMonthlyReportData({ user }: Props) {
     error,
     loadData,
     monthlyRows,
+    requestersByItem,
     tabCounts,
     filteredRows,
     kpi,

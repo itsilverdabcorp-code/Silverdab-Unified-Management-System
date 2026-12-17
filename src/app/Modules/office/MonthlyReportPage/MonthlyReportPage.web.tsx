@@ -22,6 +22,7 @@ import {
   exportExcelReport,
   type ActivityDot,
   type MonthlyItemRow,
+  type ItemRequester,
 } from "./useMonthlyReportData";
 
 // ─── Activity Sparkline ────────────────────────────────────────────────────
@@ -431,7 +432,125 @@ function ActivityFilterButton({
 
 // ─── Mobile item card (used inside the web page's own small-viewport view) ──
 
-function MonthlyItemCard({ row, theme }: { row: MonthlyItemRow; theme: any }) {
+// ─── Requesters (who asked for this item this month) ─────────────────────────
+
+function RequestersSummary({
+  requesters,
+  expanded,
+  onToggle,
+  theme,
+}: {
+  requesters: ItemRequester[];
+  expanded: boolean;
+  onToggle: () => void;
+  theme: any;
+}) {
+  if (requesters.length === 0) {
+    return (
+      <span style={{ color: theme.subtext }} className="text-xs">
+        —
+      </span>
+    );
+  }
+  const top = requesters[0];
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      title="Show everyone who requested this item"
+      className="flex items-center gap-1.5 text-left focus:outline-none"
+    >
+      <span className="min-w-0">
+        <span
+          style={{ color: theme.text }}
+          className="block text-sm font-medium truncate max-w-[160px]"
+        >
+          {top.name}
+        </span>
+        <span style={{ color: theme.subtext }} className="block text-[11px]">
+          {top.qtyRequested} requested
+          {requesters.length > 1 ? ` · +${requesters.length - 1} more` : ""}
+        </span>
+      </span>
+      <span style={{ color: theme.subtext }} className="text-[10px] flex-shrink-0">
+        {expanded ? "▲" : "▼"}
+      </span>
+    </button>
+  );
+}
+
+function RequestersList({
+  requesters,
+  unit,
+  theme,
+}: {
+  requesters: ItemRequester[];
+  unit: string;
+  theme: any;
+}) {
+  const maxQty = Math.max(1, ...requesters.map((r) => r.qtyRequested));
+  return (
+    <div className="py-1">
+      <p
+        style={{ color: theme.subtext }}
+        className="text-[10px] font-semibold uppercase tracking-wide mb-1.5"
+      >
+        Requested by ({requesters.length}) · ranked by quantity requested
+      </p>
+      <div className="flex flex-col gap-1">
+        {requesters.map((r, idx) => (
+          <div key={r.key} className="flex items-center gap-3 text-xs">
+            <span style={{ color: theme.subtext }} className="w-5 text-right">
+              {idx + 1}.
+            </span>
+            <span
+              style={{ color: theme.text }}
+              className="w-48 truncate font-medium"
+              title={r.name}
+            >
+              {r.name}
+            </span>
+            <div
+              style={{ backgroundColor: theme.border }}
+              className="h-1.5 rounded-full flex-1 max-w-[200px] overflow-hidden"
+            >
+              <div
+                style={{
+                  width: `${(r.qtyRequested / maxQty) * 100}%`,
+                  backgroundColor: theme.primary,
+                }}
+                className="h-full rounded-full"
+              />
+            </div>
+            <span style={{ color: theme.text }} className="w-28 whitespace-nowrap">
+              {r.qtyRequested} {unit} requested
+            </span>
+            <span style={{ color: theme.subtext }} className="w-20 whitespace-nowrap">
+              {r.qtyIssued} issued
+            </span>
+            <span style={{ color: theme.subtext }} className="whitespace-nowrap">
+              {r.requestCount} {r.requestCount === 1 ? "request" : "requests"}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MonthlyItemCard({
+  row,
+  requesters,
+  theme,
+}: {
+  row: MonthlyItemRow;
+  requesters: ItemRequester[];
+  theme: any;
+}) {
+  const [showRequesters, setShowRequesters] = useState(false);
   return (
     <div
       style={{ backgroundColor: theme.surface, borderColor: theme.border }}
@@ -484,6 +603,28 @@ function MonthlyItemCard({ row, theme }: { row: MonthlyItemRow; theme: any }) {
           {row.totalDelivered > 0 ? `+${row.totalDelivered}` : "Delivered 0"}
         </span>
       </div>
+
+      {requesters.length > 0 && (
+        <div
+          style={{ borderColor: theme.border }}
+          className="mt-2 pt-2 border-t"
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span style={{ color: theme.subtext }}>Top requester</span>
+            <RequestersSummary
+              requesters={requesters}
+              expanded={showRequesters}
+              onToggle={() => setShowRequesters((v) => !v)}
+              theme={theme}
+            />
+          </div>
+          {showRequesters && (
+            <div className="mt-2 overflow-x-auto">
+              <RequestersList requesters={requesters} unit={row.unit} theme={theme} />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -510,9 +651,13 @@ export default function MonthlyReportPage({ user }: Props) {
     loadData,
     tabCounts,
     filteredRows,
+    requestersByItem,
     kpi,
     tabTotals,
   } = useMonthlyReportData({ user });
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  const toggleExpanded = (id: string) =>
+    setExpandedItemId((cur) => (cur === id ? null : id));
 
   return (
     <div
@@ -752,6 +897,7 @@ export default function MonthlyReportPage({ user }: Props) {
                     { label: "DELIVERED", align: "right" },
                     { label: "DELIVERY ₱", align: "right" },
                     { label: "END INVTY", align: "right" },
+                    { label: "REQUESTED BY", align: "left" },
                   ].map(({ label, align }) => (
                     <th
                       key={label}
@@ -772,13 +918,20 @@ export default function MonthlyReportPage({ user }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((row, index) => (
+                {filteredRows.map((row, index) => {
+                  const requesters = requestersByItem[row.id] ?? [];
+                  const isExpanded = expandedItemId === row.id;
+                  const rowBg = index % 2 === 0 ? theme.surface : theme.background;
+                  return (
+                  <React.Fragment key={row.id}>
                   <tr
-                    key={row.id}
+                    onClick={
+                      requesters.length > 0 ? () => toggleExpanded(row.id) : undefined
+                    }
                     style={{
-                      backgroundColor:
-                        index % 2 === 0 ? theme.surface : theme.background,
+                      backgroundColor: rowBg,
                       borderBottom: `1px solid ${theme.border}`,
+                      cursor: requesters.length > 0 ? "pointer" : undefined,
                     }}
                   >
                     <td className="px-3 py-2.5 whitespace-nowrap">
@@ -885,8 +1038,34 @@ export default function MonthlyReportPage({ user }: Props) {
                         {row.endingInventory}
                       </span>
                     </td>
+
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <RequestersSummary
+                        requesters={requesters}
+                        expanded={isExpanded}
+                        onToggle={() => toggleExpanded(row.id)}
+                        theme={theme}
+                      />
+                    </td>
                   </tr>
-                ))}
+                  {isExpanded && requesters.length > 0 && (
+                    <tr style={{ backgroundColor: rowBg }}>
+                      <td
+                        colSpan={9}
+                        className="px-6 pb-3"
+                        style={{ borderBottom: `1px solid ${theme.border}` }}
+                      >
+                        <RequestersList
+                          requesters={requesters}
+                          unit={row.unit}
+                          theme={theme}
+                        />
+                      </td>
+                    </tr>
+                  )}
+                  </React.Fragment>
+                  );
+                })}
 
                 {/* ── Footer totals row ── */}
                 <tr
@@ -999,6 +1178,7 @@ export default function MonthlyReportPage({ user }: Props) {
                     </span>
                   </td>
                   <td className="px-3 py-2.5 text-right" />
+                  <td className="px-3 py-2.5" />
                 </tr>
               </tbody>
             </table>
@@ -1007,7 +1187,12 @@ export default function MonthlyReportPage({ user }: Props) {
           {/* Mobile cards (small-viewport web, e.g. narrow browser window) */}
           <div className="lg:hidden flex-1 overflow-y-auto px-4 pb-4">
             {filteredRows.map((row) => (
-              <MonthlyItemCard key={row.id} row={row} theme={theme} />
+              <MonthlyItemCard
+                key={row.id}
+                row={row}
+                requesters={requestersByItem[row.id] ?? []}
+                theme={theme}
+              />
             ))}
 
             <div

@@ -12,6 +12,12 @@ import {
 } from "../../../../services/supplyRequest"; // ← new MySQL service
 import { getAllInventoryItems } from "../../../../services/Officeinventory";
 import PartialApprovalModal from "../Modal/PartialApprovalModal";
+import {
+  EmployeeFilterButton,
+  EmployeeSummaryPanel,
+  buildEmployeeOptions,
+  employeeKey,
+} from "./EmployeeFilter";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1376,6 +1382,7 @@ export default function SupplyRequestsPage({ user, initialApprovalRequest, onApp
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [employeeFilter, setEmployeeFilter] = useState<string | null>(null);
   const [delivFilter, setDelivFilter] = useState<
     "all" | "out_for_delivery" | "resolved" | "failed_delivery"
   >("out_for_delivery");
@@ -1450,10 +1457,28 @@ export default function SupplyRequestsPage({ user, initialApprovalRequest, onApp
     };
   }, [loadRequests]);
 
+  // ── Employee filter ───────────────────────────────────────────────────────
+
+  const employeeOptions = useMemo(() => buildEmployeeOptions(requests), [requests]);
+
+  const selectedEmployee = useMemo(
+    () => employeeOptions.find((o) => o.key === employeeFilter) ?? null,
+    [employeeOptions, employeeFilter],
+  );
+
+  // Every list and count below is scoped to the selected employee (if any).
+  const scopedRequests = useMemo(
+    () =>
+      employeeFilter
+        ? requests.filter((r) => employeeKey(r) === employeeFilter)
+        : requests,
+    [requests, employeeFilter],
+  );
+
   // ── Filtered lists ─────────────────────────────────────────────────────────
 
   const filteredRequests = useMemo(() => {
-    let r = requests;
+    let r = scopedRequests;
     if (statusFilter === "unfulfilled") {
       r = r.filter((x) => UNFULFILLED_STATUSES.has(x.status));
     } else if (statusFilter !== "all") {
@@ -1485,11 +1510,11 @@ export default function SupplyRequestsPage({ user, initialApprovalRequest, onApp
         new Date(closureDate(b)).getTime() - new Date(closureDate(a)).getTime()
       );
     });
-  }, [requests, statusFilter, search, liveStock]);
+  }, [scopedRequests, statusFilter, search, liveStock]);
 
   const filteredDeliveries = useMemo(() => {
     // filteredDeliveries
-    let r = requests.filter((x) =>
+    let r = scopedRequests.filter((x) =>
       ["out_for_delivery", "resolved", "failed_delivery"].includes(x.status),
     );
     if (delivFilter !== "all") r = r.filter((x) => x.status === delivFilter);
@@ -1502,23 +1527,23 @@ export default function SupplyRequestsPage({ user, initialApprovalRequest, onApp
           .includes(q),
       );
     return r;
-  }, [requests, delivFilter, search]);
+  }, [scopedRequests, delivFilter, search]);
 
   // ── Counts ─────────────────────────────────────────────────────────────────
 
   const requestCounts = useMemo(() => {
-    const c: Record<string, number> = { all: requests.length };
-    requests.forEach((r) => {
+    const c: Record<string, number> = { all: scopedRequests.length };
+    scopedRequests.forEach((r) => {
       const s = effectiveStatus(r, liveStock);
       c[s] = (c[s] ?? 0) + 1;
     });
-    c.unfulfilled = requests.filter((r) => UNFULFILLED_STATUSES.has(r.status)).length;
+    c.unfulfilled = scopedRequests.filter((r) => UNFULFILLED_STATUSES.has(r.status)).length;
     return c;
-  }, [requests, liveStock]);
+  }, [scopedRequests, liveStock]);
 
   const delivCounts = useMemo(() => {
-    const base = requests.filter((x) =>
-      ["out_for_delivery", "delivered", "failed_delivery"].includes(x.status),
+    const base = scopedRequests.filter((x) =>
+      ["out_for_delivery", "resolved", "failed_delivery"].includes(x.status),
     );
     return {
       all: base.length,
@@ -1528,7 +1553,7 @@ export default function SupplyRequestsPage({ user, initialApprovalRequest, onApp
       failed_delivery: base.filter((x) => x.status === "failed_delivery")
         .length,
     };
-  }, [requests]);
+  }, [scopedRequests]);
 
   const pendingDeliveryCount = requests.filter(
     (x) => x.status === "out_for_delivery",
@@ -1656,7 +1681,9 @@ const handleReject = (requestId: string) => {
             </h1>
             <p style={{ color: theme.subtext }} className="text-xs mt-0.5">
               {pageTab === "requests"
-                ? `${filteredRequests.length} of ${requests.length} requests`
+                ? `${filteredRequests.length} of ${scopedRequests.length} requests${
+                    selectedEmployee ? ` · ${selectedEmployee.name}` : ""
+                  }`
                 : `${filteredDeliveries.length} deliveries`}
               {refreshing ? "" : ""}
             </p>
@@ -1697,7 +1724,8 @@ const handleReject = (requestId: string) => {
 
         {/* ── Search ── */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
-          <div className="relative w-full sm:max-w-md">
+          <div className="flex items-center gap-2 w-full sm:max-w-xl">
+          <div className="relative flex-1 min-w-0">
             <svg
               xmlns="http://www.w3.org/2000/svg"
               width="16"
@@ -1716,7 +1744,11 @@ const handleReject = (requestId: string) => {
             </svg>
             <input
               type="text"
-              placeholder="Search…"
+              placeholder={
+                selectedEmployee
+                  ? `Search ${selectedEmployee.name}'s supplies…`
+                  : "Search…"
+              }
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{
@@ -1726,6 +1758,13 @@ const handleReject = (requestId: string) => {
               }}
               className="w-full px-4 py-2.5 pl-9 text-sm border rounded-lg focus:outline-none"
             />
+          </div>
+          <EmployeeFilterButton
+            options={employeeOptions}
+            selectedKey={employeeFilter}
+            onSelect={setEmployeeFilter}
+            theme={theme}
+          />
           </div>
 
           {/* Status filter pills */}
@@ -1776,6 +1815,15 @@ const handleReject = (requestId: string) => {
           <div className="rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs px-3 py-2 mb-3">
             ⚠ {error}
           </div>
+        )}
+
+        {selectedEmployee && (
+          <EmployeeSummaryPanel
+            employeeName={selectedEmployee.name}
+            requests={scopedRequests}
+            search={search}
+            theme={theme}
+          />
         )}
       </div>
 

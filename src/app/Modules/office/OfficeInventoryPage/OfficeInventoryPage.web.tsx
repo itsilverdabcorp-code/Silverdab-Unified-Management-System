@@ -10,6 +10,7 @@ import AddDeliveryModal from "../Modal/AddDeliveryModal";
 import AddItemModal from "../Modal/AddItemModal";
 import AdjustStockModal from "../Modal/AdjustStockModal";
 import EditItemModal from "../Modal/EditItemModal";
+import PrintInventoryModal from "../Modal/PrintInventoryModal";
 import {
   useOfficeInventoryData,
   CATEGORY_TABS,
@@ -130,6 +131,13 @@ const UnlockIcon = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6}>
     <rect x="4" y="10" width="16" height="10" rx="2" strokeLinecap="round" strokeLinejoin="round" />
     <path strokeLinecap="round" strokeLinejoin="round" d="M8 10V7a4 4 0 0 1 7.5-2" />
+  </svg>
+);
+
+const PrintIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2" />
+    <rect x="6" y="14" width="12" height="7" rx="1" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
@@ -314,6 +322,12 @@ const OfficeInventoryPage: React.FC<Props> = ({
     return result;
   }, [sortedFilteredRaw, inventoryFilter.appliedFilters]);
 
+  const [printVisible, setPrintVisible] = useState(false);
+  const printTitle = React.useMemo(() => {
+    const tabLabel = CATEGORY_TABS.find((t) => t.value === activeTab)?.label ?? "All";
+    if (viewMode === "archived") return "Office Inventory · Archived";
+    return tabLabel === "All" ? "Office Inventory" : `Office Inventory · ${tabLabel}`;
+  }, [activeTab, viewMode]);
 
 
   const renderTableHead = useCallback(
@@ -567,6 +581,18 @@ const OfficeInventoryPage: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              onClick={() => setPrintVisible(true)}
+              disabled={loading}
+              title="Print the items currently shown (no prices)"
+              style={{ backgroundColor: theme.surface, color: theme.text, borderColor: theme.border }}
+              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg border whitespace-nowrap"
+              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = theme.bgHover)}
+              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = theme.surface)}
+            >
+              <PrintIcon />
+              Print
+            </button>
             {viewMode === "active" && (
               <>
                 <button
@@ -775,6 +801,13 @@ const OfficeInventoryPage: React.FC<Props> = ({
         onClear={inventoryFilter.handleClear}
         onClose={() => inventoryFilter.setFilterPanelVisible(false)}
         panelPos={inventoryFilter.filterPanelPos}
+      />
+
+      <PrintInventoryModal
+        visible={printVisible}
+        items={sortedFiltered}
+        title={printTitle}
+        onClose={() => setPrintVisible(false)}
       />
 
       <AddItemModal visible={addVisible} onClose={() => setAddVisible(false)} onSuccess={fetchData} />
