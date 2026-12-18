@@ -19,15 +19,27 @@ import { exportMonthlyReportPdf } from "../../../../services/exportMonthlyReport
 import {
   exportMonthlyReportExcel,
   ExcelExportCategory,
+  ExcelPeriodColumns,
 } from "../../../../services/exportMonthlyReportExcel";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
 export type CategoryTab = "office_supplies" | "cleaning" | "ppe" | "medicine" | "pantry";
 
+/** How the report rows are ordered on screen — and in print / Excel. */
+export type SortOption = "name" | "most_consumed" | "highest_value";
+
+/** Inclusive date range, both ends as YYYY-MM-DD. */
+export type DateRange = { start: string; end: string };
+
+export type PeriodMode = "month" | "last_3" | "last_6" | "this_year" | "custom";
+
 export type ActivityDot = {
   type: "consumed" | "delivered" | "both" | "none";
+  /** First day of the bucket (a day, or a week on long ranges). */
   date: string;
+  /** Tooltip label, e.g. "Dec 4" or "Dec 1 – Dec 7". */
+  label: string;
   deliveredQty: number;
   deliveredAmount: number;
   consumedQty: number;
@@ -91,6 +103,50 @@ export const ACTIVITY_DOT_COLORS = {
   both: "#8b5cf6",
   none: "#3f4a5c",
 } as const;
+
+export const PERIOD_OPTIONS: { value: PeriodMode; label: string }[] = [
+  { value: "month", label: "Single month" },
+  { value: "last_3", label: "Last 3 months" },
+  { value: "last_6", label: "Last 6 months" },
+  { value: "this_year", label: "This year" },
+  { value: "custom", label: "Custom range" },
+];
+
+export const SORT_OPTIONS: { value: SortOption; label: string }[] = [
+  { value: "name", label: "Item name (A–Z)" },
+  { value: "most_consumed", label: "Most consumed (qty)" },
+  { value: "highest_value", label: "Highest consumption ₱" },
+];
+
+/** Wording used in the printed / exported report header. */
+export const SORT_LABELS: Record<SortOption, string> = {
+  name: "Item name (A–Z)",
+  most_consumed: "Most consumed (quantity)",
+  highest_value: "Highest consumption amount",
+};
+
+export function sortMonthlyRows(rows: MonthlyItemRow[], sortBy: SortOption): MonthlyItemRow[] {
+  const byName = (a: MonthlyItemRow, b: MonthlyItemRow) => a.name.localeCompare(b.name);
+  const sorted = [...rows];
+  if (sortBy === "most_consumed") {
+    sorted.sort(
+      (a, b) =>
+        b.totalConsumed - a.totalConsumed ||
+        b.consumptionAmount - a.consumptionAmount ||
+        byName(a, b),
+    );
+  } else if (sortBy === "highest_value") {
+    sorted.sort(
+      (a, b) =>
+        b.consumptionAmount - a.consumptionAmount ||
+        b.totalConsumed - a.totalConsumed ||
+        byName(a, b),
+    );
+  } else {
+    sorted.sort(byName);
+  }
+  return sorted;
+}
 
 const POLL_INTERVAL_MS = 30_000;
 
@@ -159,16 +215,148 @@ export function formatDotDate(dateStr: string): string {
   });
 }
 
-export function buildActivityDots(txs: StockTransaction[], yyyymm: string): ActivityDot[] {
+// ─── Date range helpers ─────────────────────────────────────────────────────
+
+function parseISO(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function toISO(date: Date): string {
+  return formatYearMonthDay(date.getFullYear(), date.getMonth() + 1, date.getDate());
+}
+
+export function todayISO(): string {
+  return toISO(new Date());
+}
+
+/** Whole calendar month as a range. */
+export function monthRange(yyyymm: string): DateRange {
   const { year, month } = parseYYYYMM(yyyymm);
-  const numDays = new Date(year, month, 0).getDate();
+  return {
+    start: formatYearMonthDay(year, month, 1),
+    end: formatYearMonthDay(year, month, new Date(year, month, 0).getDate()),
+  };
+}
+
+/** The `count` most recent calendar months, ending with the current one. */
+function lastMonthsRange(count: number): DateRange {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth() - (count - 1), 1);
+  return { start: toISO(first), end: monthRange(getYYYYMM(now)).end };
+}
+
+export function resolveRange(
+  mode: PeriodMode,
+  selectedMonth: string,
+  custom: DateRange,
+): DateRange {
+  switch (mode) {
+    case "last_3":
+      return lastMonthsRange(3);
+    case "last_6":
+      return lastMonthsRange(6);
+    case "this_year": {
+      const now = new Date();
+      return {
+        start: formatYearMonthDay(now.getFullYear(), 1, 1),
+        end: monthRange(getYYYYMM(now)).end,
+      };
+    }
+    case "custom": {
+      // Tolerate the two ends being picked in either order.
+      const [start, end] = custom.start <= custom.end
+        ? [custom.start, custom.end]
+        : [custom.end, custom.start];
+      return { start, end };
+    }
+    default:
+      return monthRange(selectedMonth);
+  }
+}
+
+/** Every day in the range, as YYYY-MM-DD. */
+export function eachDay(range: DateRange): string[] {
+  const out: string[] = [];
+  const d = parseISO(range.start);
+  const end = parseISO(range.end);
+  while (d <= end) {
+    out.push(toISO(d));
+    d.setDate(d.getDate() + 1);
+  }
+  return out;
+}
+
+function isMonthStart(iso: string) {
+  return iso.endsWith("-01");
+}
+
+function isMonthEnd(iso: string) {
+  return monthRange(iso.slice(0, 7)).end === iso;
+}
+
+/** Human label for a range: "December 2026", "Oct 2026 – Dec 2026" or
+ *  "Oct 5, 2026 – Dec 18, 2026". */
+export function formatRangeLabel(range: DateRange): string {
+  const startMonth = range.start.slice(0, 7);
+  const endMonth = range.end.slice(0, 7);
+  if (isMonthStart(range.start) && isMonthEnd(range.end)) {
+    if (startMonth === endMonth) return monthLabel(startMonth);
+    const short = (ym: string) => {
+      const { year, month } = parseYYYYMM(ym);
+      return new Date(year, month - 1, 1).toLocaleDateString("en-US", {
+        month: "short",
+        year: "numeric",
+      });
+    };
+    return `${short(startMonth)} – ${short(endMonth)}`;
+  }
+  const long = (iso: string) =>
+    parseISO(iso).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  return range.start === range.end ? long(range.start) : `${long(range.start)} – ${long(range.end)}`;
+}
+
+/** Short, filename-safe version of the range, e.g. "2026-10_to_2026-12". */
+export function rangeFileKey(range: DateRange): string {
+  if (isMonthStart(range.start) && isMonthEnd(range.end)) {
+    const a = range.start.slice(0, 7);
+    const b = range.end.slice(0, 7);
+    return a === b ? a : `${a}_to_${b}`;
+  }
+  return `${range.start}_to_${range.end}`;
+}
+
+/** Up to this many days the activity strip shows one dot per day; longer
+ *  ranges show one dot per week so the column stays readable. */
+const DAILY_DOT_LIMIT = 62;
+
+export function buildActivityDots(txs: StockTransaction[], range: DateRange): ActivityDot[] {
+  const days = eachDay(range);
+  const bucketSize = days.length > DAILY_DOT_LIMIT ? 7 : 1;
+
+  const byDay = new Map<string, StockTransaction[]>();
+  txs.forEach((tx) => {
+    const key = normalizeDateString(tx.transactionDate ?? tx.createdAt);
+    const list = byDay.get(key);
+    if (list) list.push(tx);
+    else byDay.set(key, [tx]);
+  });
+
   const dots: ActivityDot[] = [];
 
-  for (let d = 1; d <= numDays; d++) {
-    const dayStr = `${yyyymm}-${String(d).padStart(2, "0")}`;
-    const dayTxs = txs.filter(
-      (tx) => normalizeDateString(tx.transactionDate ?? tx.createdAt) === dayStr,
-    );
+  for (let i = 0; i < days.length; i += bucketSize) {
+    const bucketDays = days.slice(i, i + bucketSize);
+    const dayStr = bucketDays[0];
+    const lastDay = bucketDays[bucketDays.length - 1];
+    const label =
+      bucketDays.length === 1
+        ? formatDotDate(dayStr)
+        : `${formatDotDate(dayStr)} – ${formatDotDate(lastDay)}`;
+    const dayTxs = bucketDays.flatMap((d) => byDay.get(d) ?? []);
 
     const deliveries = dayTxs.filter((tx) => tx.type === "delivery");
     const consumptions = dayTxs.filter(
@@ -188,7 +376,15 @@ export function buildActivityDots(txs: StockTransaction[], yyyymm: string): Acti
     else if (deliveredQty > 0) type = "delivered";
     else if (consumedQty > 0) type = "consumed";
 
-    dots.push({ type, date: dayStr, deliveredQty, deliveredAmount, consumedQty, consumedAmount });
+    dots.push({
+      type,
+      date: dayStr,
+      label,
+      deliveredQty,
+      deliveredAmount,
+      consumedQty,
+      consumedAmount,
+    });
   }
   return dots;
 }
@@ -197,17 +393,18 @@ export function buildActivityDots(txs: StockTransaction[], yyyymm: string): Acti
 // demand from that person, so they're left out of the requester ranking.
 const EXCLUDED_REQUESTER_STATUSES = new Set(["cancelled", "rejected"]);
 
-/** Groups the selected month's supply requests by item, then by requester,
+/** Groups the selected period's supply requests by item, then by requester,
  *  ranked by quantity requested (highest first). */
 export function buildRequestersByItem(
   requests: SupplyRequest[],
-  yyyymm: string,
+  range: DateRange,
 ): Record<string, ItemRequester[]> {
   const byItem = new Map<string, Map<string, ItemRequester>>();
 
   requests.forEach((r) => {
     if (EXCLUDED_REQUESTER_STATUSES.has(r.status)) return;
-    if (normalizeDateString(r.createdAt).slice(0, 7) !== yyyymm) return;
+    const created = normalizeDateString(r.createdAt);
+    if (created < range.start || created > range.end) return;
 
     const personKey = r.requestedById || `name:${r.requestedByName ?? ""}`;
     r.items.forEach((i) => {
@@ -249,15 +446,65 @@ export function buildRequestersByItem(
 
 // ─── Export helpers ─────────────────────────────────────────────────────────
 
+/**
+ * Consumption columns for the Excel sheet:
+ *  - range inside one calendar month → one column per day (day number)
+ *  - range of up to 31 days across months → one column per day ("M/D")
+ *  - anything longer → one column per month ("Oct '26")
+ */
+function buildExcelPeriodColumns(range: DateRange): {
+  columns: ExcelPeriodColumns;
+  indexOf: (iso: string) => number;
+} {
+  const days = eachDay(range);
+  const sameMonth = range.start.slice(0, 7) === range.end.slice(0, 7);
+  const label = formatRangeLabel(range).toUpperCase();
+
+  if (sameMonth || days.length <= 31) {
+    const pos = new Map(days.map((d, i) => [d, i]));
+    return {
+      columns: {
+        heading: `${label} - Daily Consumption`,
+        labels: days.map((d) =>
+          sameMonth ? String(Number(d.slice(8))) : `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`,
+        ),
+        columnWidth: sameMonth ? 4.2 : 5.5,
+      },
+      indexOf: (iso) => pos.get(iso) ?? -1,
+    };
+  }
+
+  const months: string[] = [];
+  let ym = range.start.slice(0, 7);
+  const lastYm = range.end.slice(0, 7);
+  while (ym <= lastYm) {
+    months.push(ym);
+    ym = nextMonth(ym);
+  }
+  const pos = new Map(months.map((m, i) => [m, i]));
+  return {
+    columns: {
+      heading: `${label} - Monthly Consumption`,
+      labels: months.map((m) => {
+        const { year, month } = parseYYYYMM(m);
+        const name = new Date(year, month - 1, 1).toLocaleDateString("en-US", { month: "short" });
+        return `${name} '${String(year).slice(2)}`;
+      }),
+      columnWidth: 9,
+    },
+    indexOf: (iso) => pos.get(iso.slice(0, 7)) ?? -1,
+  };
+}
+
 function buildExcelCategories(
   rows: MonthlyItemRow[],
   txs: StockTransaction[],
-  yyyymm: string,
+  range: DateRange,
+  indexOf: (iso: string) => number,
+  columnCount: number,
 ): ExcelExportCategory[] {
-  const numDays = daysInMonth(yyyymm);
-  const { year, month } = parseYYYYMM(yyyymm);
-  const startISO = formatYearMonthDay(year, month, 1);
-  const endISO = formatYearMonthDay(year, month, numDays);
+  const startISO = range.start;
+  const endISO = range.end;
 
   const normalizedTxs = txs.map((tx) => ({
     ...tx,
@@ -275,7 +522,7 @@ function buildExcelCategories(
     return {
       categoryKey,
       rows: rowsForCategory.map((row) => {
-        const dailyConsumption = Array(numDays).fill(0);
+        const periodConsumption = Array(columnCount).fill(0);
         normalizedTxs
           .filter(
             (tx) =>
@@ -289,10 +536,8 @@ function buildExcelCategories(
               ].includes(tx.type),
           )
           .forEach((tx) => {
-            const day = Number(tx.transactionDate.slice(-2));
-            if (day >= 1 && day <= numDays) {
-              dailyConsumption[day - 1] += Math.abs(tx.quantityChange);
-            }
+            const idx = indexOf(tx.transactionDate);
+            if (idx >= 0) periodConsumption[idx] += Math.abs(tx.quantityChange);
           });
 
         return {
@@ -303,7 +548,7 @@ function buildExcelCategories(
           unit: row.unit,
           pricePerUnit: row.pricePerUnit,
           beginningInventory: row.beginningInventory,
-          dailyConsumption,
+          periodConsumption,
           totalConsumed: row.totalConsumed,
           totalDelivered: row.totalDelivered,
           endingInventory: row.endingInventory,
@@ -315,7 +560,7 @@ function buildExcelCategories(
   return categories.filter((category) => category.rows.length > 0);
 }
 
-export function exportCsv(rows: MonthlyItemRow[], month: string) {
+export function exportCsv(rows: MonthlyItemRow[], range: DateRange) {
   const headers = [
     "Item Code", "Item Name", "Brand", "Category", "Unit", "Price/Unit",
     "Beg. Inventory", "Consumed", "Consumption Value", "Delivered",
@@ -335,22 +580,33 @@ export function exportCsv(rows: MonthlyItemRow[], month: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `monthly_report_${month}.csv`;
+  a.download = `consumables_report_${rangeFileKey(range)}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
-export function exportPdfReport(rows: MonthlyItemRow[], month: string) {
-  exportMonthlyReportPdf(rows, month);
+export function exportPdfReport(
+  rows: MonthlyItemRow[],
+  range: DateRange,
+  sortBy: SortOption = "name",
+) {
+  exportMonthlyReportPdf(rows, formatRangeLabel(range), SORT_LABELS[sortBy], rangeFileKey(range));
 }
 
+/** Rows are written in the order given — pass the already-sorted rows. */
 export async function exportExcelReport(
   rows: MonthlyItemRow[],
   txs: StockTransaction[],
-  month: string,
+  range: DateRange,
+  sortBy: SortOption = "name",
 ) {
-  const categories = buildExcelCategories(rows, txs, month);
-  await exportMonthlyReportExcel(categories, month);
+  const { columns, indexOf } = buildExcelPeriodColumns(range);
+  const categories = buildExcelCategories(rows, txs, range, indexOf, columns.labels.length);
+  await exportMonthlyReportExcel(categories, columns, {
+    periodLabel: formatRangeLabel(range),
+    fileKey: rangeFileKey(range),
+    sortLabel: SORT_LABELS[sortBy],
+  });
 }
 
 // ─── The shared hook ────────────────────────────────────────────────────────
@@ -362,6 +618,17 @@ export function useMonthlyReportData({ user }: Props) {
   const [activeTab, setActiveTab] = useState<CategoryTab | "all">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [activityFilter, setActivityFilter] = useState<ActivityDot["type"][]>([]);
+  const [sortBy, setSortBy] = useState<SortOption>("name");
+  const [periodMode, setPeriodMode] = useState<PeriodMode>("month");
+  const [customRange, setCustomRange] = useState<DateRange>(() => ({
+    start: monthRange(getYYYYMM(new Date())).start,
+    end: todayISO(),
+  }));
+  const range = useMemo(
+    () => resolveRange(periodMode, selectedMonth, customRange),
+    [periodMode, selectedMonth, customRange],
+  );
+  const periodLabel = useMemo(() => formatRangeLabel(range), [range]);
   const [items, setItems] = useState<OfficeInventoryItem[]>([]);
   const [transactions, setTransactions] = useState<StockTransaction[]>([]);
   const [supplyRequests, setSupplyRequests] = useState<SupplyRequest[]>([]);
@@ -401,7 +668,7 @@ export function useMonthlyReportData({ user }: Props) {
 
   useEffect(() => {
     loadData();
-  }, [loadData, selectedMonth]);
+  }, [loadData, range.start, range.end]);
 
   // Background polling + refetch on focus is a web-only concept (window
   // events), so it's guarded here rather than duplicated in each platform
@@ -421,9 +688,8 @@ export function useMonthlyReportData({ user }: Props) {
   }, [loadData]);
 
   const monthlyRows = useMemo((): MonthlyItemRow[] => {
-    const { year, month } = parseYYYYMM(selectedMonth);
-    const startISO = formatYearMonthDay(year, month, 1);
-    const endISO = formatYearMonthDay(year, month, new Date(year, month, 0).getDate());
+    const startISO = range.start;
+    const endISO = range.end;
 
     const normalizedTransactions = transactions.map((tx) => ({
       ...tx,
@@ -474,7 +740,7 @@ export function useMonthlyReportData({ user }: Props) {
 
         const endingInventory = beginningInventory - totalConsumed + totalDelivered;
 
-        const activityDots = buildActivityDots(monthForItem, selectedMonth);
+        const activityDots = buildActivityDots(monthForItem, range);
 
         return {
           id: item.id,
@@ -494,11 +760,11 @@ export function useMonthlyReportData({ user }: Props) {
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [items, transactions, selectedMonth]);
+  }, [items, transactions, range]);
 
   const requestersByItem = useMemo(
-    () => buildRequestersByItem(supplyRequests, selectedMonth),
-    [supplyRequests, selectedMonth],
+    () => buildRequestersByItem(supplyRequests, range),
+    [supplyRequests, range],
   );
 
   const tabCounts = useMemo(() => {
@@ -526,8 +792,8 @@ export function useMonthlyReportData({ user }: Props) {
       rows = rows.filter((r) => r.activityDots.some((dot) => activityFilter.includes(dot.type)));
     }
 
-    return rows;
-  }, [monthlyRows, activeTab, searchQuery, activityFilter]);
+    return sortMonthlyRows(rows, sortBy);
+  }, [monthlyRows, activeTab, searchQuery, activityFilter, sortBy]);
 
   const kpi = useMemo(() => {
     const totalConsumptionValue = monthlyRows.reduce((s, r) => s + r.consumptionAmount, 0);
@@ -547,12 +813,20 @@ export function useMonthlyReportData({ user }: Props) {
     user,
     selectedMonth,
     setSelectedMonth,
+    periodMode,
+    setPeriodMode,
+    customRange,
+    setCustomRange,
+    range,
+    periodLabel,
     activeTab,
     setActiveTab,
     searchQuery,
     setSearchQuery,
     activityFilter,
     setActivityFilter,
+    sortBy,
+    setSortBy,
     transactions,
     loading,
     refreshing,

@@ -84,11 +84,6 @@ function peso(v: number | string | unknown): string {
   return `PHP ${n.toLocaleString("en-PH", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 }
 
-function monthLabel(yyyymm: string): string {
-  const [y, m] = yyyymm.split("-").map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
-}
-
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -107,7 +102,7 @@ function buildKpiCards(allRows: MonthlyItemRow[]) {
 
   const kpis = [
     { label: "TOTAL CONSUMPTION", value: peso(totalConsumption), color: COLORS.red, sub: "Office + Cleaning + PPE + Medicine" },
-    { label: "TOTAL RESTOCKED", value: peso(totalDelivery), color: COLORS.green, sub: "Delivered this month" },
+    { label: "TOTAL RESTOCKED", value: peso(totalDelivery), color: COLORS.green, sub: "Delivered in this period" },
     { label: "ITEMS CONSUMED", value: String(itemsConsumed), color: COLORS.darkNavy, sub: "Unique items with movement" },
     {
       label: "NET STOCK CHANGE",
@@ -144,7 +139,7 @@ function buildCategoryTable(cat: string, rows: MonthlyItemRow[]): string {
   const secDelAmt = rows.reduce((s, r) => s + toNum(r.deliveryAmount), 0);
 
   const bodyRows = rows
-    .map((r) => {
+    .map((r, idx) => {
       const endingInv = toNum(r.endingInventory);
       const consumed = toNum(r.totalConsumed);
       const consAmt = toNum(r.consumptionAmount);
@@ -158,6 +153,7 @@ function buildCategoryTable(cat: string, rows: MonthlyItemRow[]): string {
 
       return `
         <tr>
+          <td class="ctr muted">${idx + 1}</td>
           <td class="item-cell">
             <div class="item-name">${escapeHtml(r.name)}</div>
             <div class="item-code">${escapeHtml(r.itemCode)}${brandStr}</div>
@@ -181,8 +177,9 @@ function buildCategoryTable(cat: string, rows: MonthlyItemRow[]): string {
   return `
     <table class="cat-table">
       <thead>
-        <tr><th colspan="9" class="cat-header" style="background:${catColor}">${catLabel}</th></tr>
+        <tr><th colspan="10" class="cat-header" style="background:${catColor}">${catLabel}</th></tr>
         <tr class="col-headers" style="background:${catColor}">
+          <th>#</th>
           <th>ITEM DESCRIPTION</th>
           <th>UNIT</th>
           <th>PRICE/UNIT</th>
@@ -197,7 +194,7 @@ function buildCategoryTable(cat: string, rows: MonthlyItemRow[]): string {
       <tbody>
         ${bodyRows}
         <tr class="section-total">
-          <td>SECTION TOTAL</td>
+          <td colspan="2">SECTION TOTAL</td>
           <td></td><td></td><td></td>
           <td class="ctr" style="color:${COLORS.red}">${secConsumed > 0 ? `-${secConsumed}` : "0"}</td>
           <td class="rgt" style="color:${COLORS.red}">${peso(secConsAmt)}</td>
@@ -272,7 +269,16 @@ function buildSignatureBlock(): string {
     </div>`;
 }
 
-function buildHtml(allRows: MonthlyItemRow[], selectedMonth: string): string {
+/**
+ * Full report as an HTML document. Rows are kept in the order given, so pass
+ * them already sorted (e.g. most consumed first). Shared by the native PDF
+ * export below and the web print preview.
+ */
+export function buildMonthlyReportHtml(
+  allRows: MonthlyItemRow[],
+  periodLabel: string,
+  sortLabel?: string,
+): string {
   const grouped: Record<string, MonthlyItemRow[]> = {};
   ORDER.forEach((cat) => {
     grouped[cat] = allRows.filter((r) => r.category === cat);
@@ -286,7 +292,7 @@ function buildHtml(allRows: MonthlyItemRow[], selectedMonth: string): string {
     <meta charset="utf-8" />
     <style>
       @page { size: A4 landscape; margin: 14mm 10mm; }
-      * { box-sizing: border-box; }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: ${COLORS.textDark}; margin: 0; }
 
       .header-band {
@@ -330,17 +336,19 @@ function buildHtml(allRows: MonthlyItemRow[], selectedMonth: string): string {
       .sig-line { border-top: 1px solid ${COLORS.textMid}; margin-bottom: 4px; }
       .sig-name { font-size: 7px; color: ${COLORS.textMid}; }
 
+      @media screen { body { padding: 16px; } }
+
       .footer { font-size: 7px; color: ${COLORS.textMid}; text-align: center; margin-top: 16px; }
     </style>
   </head>
   <body>
     <div class="header-band">
       <h1>OFFICE CONSUMABLES MONITORING REPORT</h1>
-      <div class="month">${monthLabel(selectedMonth).toUpperCase()}</div>
+      <div class="month">${escapeHtml(periodLabel.toUpperCase())}</div>
     </div>
     <div class="header-sub">
       <span>Administrative Services Division · Office Management</span>
-      <span>Generated: ${generatedOn}</span>
+      <span>${sortLabel ? `Sorted by: ${escapeHtml(sortLabel)} · ` : ""}Generated: ${generatedOn}</span>
     </div>
     <hr class="divider" />
 
@@ -352,7 +360,7 @@ function buildHtml(allRows: MonthlyItemRow[], selectedMonth: string): string {
 
     ${buildSignatureBlock()}
 
-    <div class="footer">Office Consumables Monitoring Report — ${monthLabel(selectedMonth)} | Administrative Services Division</div>
+    <div class="footer">Office Consumables Monitoring Report — ${escapeHtml(periodLabel)} | Administrative Services Division</div>
   </body>
   </html>`;
 }
@@ -361,9 +369,11 @@ function buildHtml(allRows: MonthlyItemRow[], selectedMonth: string): string {
 
 export async function exportMonthlyReportPdf(
   allRows: MonthlyItemRow[],
-  selectedMonth: string,
+  periodLabel: string,
+  sortLabel?: string,
+  fileKey: string = periodLabel.replace(/[^0-9A-Za-z]+/g, "_"),
 ): Promise<void> {
-  const html = buildHtml(allRows, selectedMonth);
+  const html = buildMonthlyReportHtml(allRows, periodLabel, sortLabel);
 
   // Renders the HTML to a real PDF using the device's native print engine.
   const { uri } = await Print.printToFileAsync({ html, base64: false });
@@ -372,7 +382,7 @@ export async function exportMonthlyReportPdf(
   if (canShare) {
     await Sharing.shareAsync(uri, {
       mimeType: "application/pdf",
-      dialogTitle: `Office_Consumables_Report_${selectedMonth}.pdf`,
+      dialogTitle: `Office_Consumables_Report_${fileKey}.pdf`,
       UTI: "com.adobe.pdf",
     });
   } else {

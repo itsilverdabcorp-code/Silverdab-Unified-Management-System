@@ -18,12 +18,54 @@ import {
   nextMonth,
   isFutureMonth,
   getYYYYMM,
-  formatDotDate,
   exportExcelReport,
+  PERIOD_OPTIONS,
+  type DateRange,
+  type PeriodMode,
+  SORT_OPTIONS,
+  SORT_LABELS,
+  type SortOption,
   type ActivityDot,
   type MonthlyItemRow,
   type ItemRequester,
 } from "./useMonthlyReportData";
+import PrintMonthlyReportModal from "./PrintMonthlyReportModal";
+
+// ─── Sort selector ───────────────────────────────────────────────────────────
+
+function SortSelect({
+  value,
+  onChange,
+  theme,
+}: {
+  value: SortOption;
+  onChange: (v: SortOption) => void;
+  theme: any;
+}) {
+  return (
+    <label className="flex items-center gap-1.5">
+      <span style={{ color: theme.subtext }} className="text-xs font-medium whitespace-nowrap">
+        Sort by
+      </span>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value as SortOption)}
+        style={{
+          backgroundColor: theme.surface,
+          borderColor: value === "name" ? theme.border : theme.primary,
+          color: theme.text,
+        }}
+        className="h-9 px-3 text-sm font-medium border rounded-lg focus:outline-none"
+      >
+        {SORT_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 // ─── Activity Sparkline ────────────────────────────────────────────────────
 
@@ -82,7 +124,7 @@ function ActivitySparkline({
               <div
                 style={{ fontWeight: 700, marginBottom: 2, color: theme.text }}
               >
-                {formatDotDate(dot.date)}
+                {dot.label}
               </div>
               {dot.deliveredQty > 0 && (
                 <div style={{ color: "#3b82f6" }}>
@@ -237,6 +279,95 @@ function MonthSelector({
       >
         ›
       </button>
+    </div>
+  );
+}
+
+// ─── Period picker (single month, presets, or custom date range) ────────────
+
+function PeriodPicker({
+  mode,
+  onModeChange,
+  month,
+  onMonthChange,
+  customRange,
+  onCustomRangeChange,
+  periodLabel,
+  theme,
+}: {
+  mode: PeriodMode;
+  onModeChange: (m: PeriodMode) => void;
+  month: string;
+  onMonthChange: (m: string) => void;
+  customRange: DateRange;
+  onCustomRangeChange: (r: DateRange) => void;
+  periodLabel: string;
+  theme: any;
+}) {
+  const fieldStyle = {
+    backgroundColor: theme.surface,
+    borderColor: theme.border,
+    color: theme.text,
+  } as React.CSSProperties;
+
+  return (
+    <div className="flex items-center gap-2 flex-wrap">
+      <select
+        value={mode}
+        onChange={(e) => onModeChange(e.target.value as PeriodMode)}
+        title="Report period"
+        style={fieldStyle}
+        className="h-9 px-3 text-sm font-medium border rounded-lg focus:outline-none"
+      >
+        {PERIOD_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+
+      {mode === "month" && (
+        <MonthSelector value={month} onChange={onMonthChange} theme={theme} />
+      )}
+
+      {mode === "custom" && (
+        <div className="flex items-center gap-1.5">
+          <input
+            type="date"
+            value={customRange.start}
+            max={customRange.end}
+            onChange={(e) =>
+              e.target.value && onCustomRangeChange({ ...customRange, start: e.target.value })
+            }
+            aria-label="From date"
+            style={fieldStyle}
+            className="h-9 px-2 text-sm border rounded-lg focus:outline-none"
+          />
+          <span style={{ color: theme.subtext }} className="text-xs">
+            to
+          </span>
+          <input
+            type="date"
+            value={customRange.end}
+            min={customRange.start}
+            onChange={(e) =>
+              e.target.value && onCustomRangeChange({ ...customRange, end: e.target.value })
+            }
+            aria-label="To date"
+            style={fieldStyle}
+            className="h-9 px-2 text-sm border rounded-lg focus:outline-none"
+          />
+        </div>
+      )}
+
+      {mode !== "month" && mode !== "custom" && (
+        <span
+          style={{ color: theme.subtext, borderColor: theme.border }}
+          className="h-9 px-3 flex items-center text-sm border rounded-lg whitespace-nowrap"
+        >
+          {periodLabel}
+        </span>
+      )}
     </div>
   );
 }
@@ -638,12 +769,20 @@ export default function MonthlyReportPage({ user }: Props) {
   const {
     selectedMonth,
     setSelectedMonth,
+    periodMode,
+    setPeriodMode,
+    customRange,
+    setCustomRange,
+    range,
+    periodLabel,
     activeTab,
     setActiveTab,
     searchQuery,
     setSearchQuery,
     activityFilter,
     setActivityFilter,
+    sortBy,
+    setSortBy,
     transactions,
     loading,
     refreshing,
@@ -656,6 +795,7 @@ export default function MonthlyReportPage({ user }: Props) {
     tabTotals,
   } = useMonthlyReportData({ user });
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  const [showPrint, setShowPrint] = useState(false);
   const toggleExpanded = (id: string) =>
     setExpandedItemId((cur) => (cur === id ? null : id));
 
@@ -681,15 +821,21 @@ export default function MonthlyReportPage({ user }: Props) {
                 day: "numeric",
                 year: "numeric",
               })}
+              {` · ${periodLabel}`}
               {user ? ` · ${user.displayName}` : ""}
               {refreshing ? " · Refreshing…" : ""}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 flex-shrink-0 overflow-x-auto">
-            <MonthSelector
-              value={selectedMonth}
-              onChange={setSelectedMonth}
+          <div className="flex items-center gap-2 flex-wrap lg:justify-end">
+            <PeriodPicker
+              mode={periodMode}
+              onModeChange={setPeriodMode}
+              month={selectedMonth}
+              onMonthChange={setSelectedMonth}
+              customRange={customRange}
+              onCustomRangeChange={setCustomRange}
+              periodLabel={periodLabel}
               theme={theme}
             />
 
@@ -736,7 +882,8 @@ export default function MonthlyReportPage({ user }: Props) {
                 void exportExcelReport(
                   filteredRows,
                   transactions,
-                  selectedMonth,
+                  range,
+                  sortBy,
                 )
               }
               disabled={filteredRows.length === 0}
@@ -769,6 +916,39 @@ export default function MonthlyReportPage({ user }: Props) {
               </svg>
               Excel
             </button>
+
+            <button
+              onClick={() => setShowPrint(true)}
+              disabled={filteredRows.length === 0}
+              style={{
+                backgroundColor: theme.surface,
+                color: theme.text,
+                borderColor: theme.border,
+              }}
+              className="flex items-center gap-1.5 h-9 px-3 text-sm font-medium rounded-lg border disabled:opacity-50 whitespace-nowrap"
+              onMouseEnter={(e) =>
+                (e.currentTarget.style.backgroundColor = theme.bgHover)
+              }
+              onMouseLeave={(e) =>
+                (e.currentTarget.style.backgroundColor = theme.surface)
+              }
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <polyline points="6 9 6 2 18 2 18 9" />
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                <rect x="6" y="14" width="12" height="8" />
+              </svg>
+              Print
+            </button>
           </div>
         </div>
 
@@ -784,7 +964,7 @@ export default function MonthlyReportPage({ user }: Props) {
             <KpiCard
               label="Total Delivery Value"
               value={formatPeso(kpi.totalDeliveryValue)}
-              sub="Restocked this month"
+              sub="Restocked in this period"
               valueColor="#16a34a"
               theme={theme}
             />
@@ -807,11 +987,14 @@ export default function MonthlyReportPage({ user }: Props) {
         {/* ── Search + activity filter ── */}
         <div className="flex items-center gap-2 mb-4 flex-wrap justify-between">
           <SearchBar value={searchQuery} onChange={setSearchQuery} theme={theme} />
-          <ActivityFilterButton
-            selected={activityFilter}
-            onChange={setActivityFilter}
-            theme={theme}
-          />
+          <div className="flex items-center gap-2">
+            <SortSelect value={sortBy} onChange={setSortBy} theme={theme} />
+            <ActivityFilterButton
+              selected={activityFilter}
+              onChange={setActivityFilter}
+              theme={theme}
+            />
+          </div>
         </div>
 
         {error && (
@@ -1222,6 +1405,18 @@ export default function MonthlyReportPage({ user }: Props) {
           </div>
         </>
       )}
+
+      <PrintMonthlyReportModal
+        visible={showPrint}
+        rows={filteredRows}
+        title={(() => {
+          const tabLabel = CATEGORY_TABS.find((t) => t.value === activeTab)?.label ?? "All";
+          return tabLabel === "All" ? "Monthly Report" : `Monthly Report · ${tabLabel}`;
+        })()}
+        periodLabel={periodLabel}
+        sortLabel={SORT_LABELS[sortBy]}
+        onClose={() => setShowPrint(false)}
+      />
 
       <style>{`
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }

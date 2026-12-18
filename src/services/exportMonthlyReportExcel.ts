@@ -39,7 +39,8 @@ export type ExcelExportRow = {
   unit: string;
   pricePerUnit: number;
   beginningInventory: number;
-  dailyConsumption: number[]; // length === daysInMonth, units consumed each day
+  /** Units consumed per period column (per day, or per month on long ranges). */
+  periodConsumption: number[];
   totalConsumed: number;
   totalDelivered: number;
   endingInventory: number;
@@ -49,6 +50,23 @@ export type ExcelExportCategory = {
   /** e.g. "office_supplies" | "cleaning" | "ppe" | "medicine" */
   categoryKey: string;
   rows: ExcelExportRow[];
+};
+
+/** The consumption columns between "Beg. Invty" and the totals. */
+export type ExcelPeriodColumns = {
+  /** Merged header above the columns, e.g. "DECEMBER 2026 - Daily Consumption". */
+  heading: string;
+  /** One label per column: day numbers, "M/D", or "Oct '26". */
+  labels: string[];
+  columnWidth: number;
+};
+
+export type ExcelExportOptions = {
+  /** e.g. "December 2026" or "Oct 2026 – Dec 2026". */
+  periodLabel: string;
+  /** Filename-safe range key, e.g. "2026-10_to_2026-12". */
+  fileKey: string;
+  sortLabel?: string;
 };
 
 const SHEET_TITLES: Record<string, string> = {
@@ -101,25 +119,15 @@ const thinBorder: Partial<ExcelJS.Borders> = {
   right: { style: "thin", color: { argb: "FFD9D9D9" } },
 };
 
-function monthYearLabel(yyyymm: string): string {
-  const [y, m] = yyyymm.split("-").map(Number);
-  return new Date(y, m - 1, 1)
-    .toLocaleDateString("en-US", { month: "long", year: "numeric" })
-    .toUpperCase();
-}
-
-function daysInMonth(yyyymm: string): number {
-  const [y, m] = yyyymm.split("-").map(Number);
-  return new Date(y, m, 0).getDate();
-}
-
 // ─── Sheet builder (unchanged from the original — platform-agnostic) ─────────
 
 function buildSheet(
   wb: ExcelJS.Workbook,
   category: ExcelExportCategory,
-  selectedMonth: string,
+  period: ExcelPeriodColumns,
+  options: ExcelExportOptions,
 ) {
+  const { sortLabel } = options;
   const sheetTitle =
     SHEET_TITLES[category.categoryKey] ?? category.categoryKey.toUpperCase();
   const sheetName = sheetTitle.slice(0, SHEET_NAME_LIMIT);
@@ -127,7 +135,7 @@ function buildSheet(
     views: [{ state: "frozen", xSplit: 6, ySplit: 4 }], // freeze A:F + header rows
   });
 
-  const numDays = daysInMonth(selectedMonth);
+  const numDays = period.labels.length;
 
   // Column layout: A name, B code, C brand, D unit, E price, F beg invty,
   // G..(G+numDays-1) daily consumption, then 5 summary columns.
@@ -146,7 +154,7 @@ function buildSheet(
   ws.getColumn(4).width = 9;
   ws.getColumn(5).width = 11;
   ws.getColumn(6).width = 11;
-  for (let c = DAILY_START_COL; c <= dailyEndCol; c++) ws.getColumn(c).width = 4.2;
+  for (let c = DAILY_START_COL; c <= dailyEndCol; c++) ws.getColumn(c).width = period.columnWidth;
   ws.getColumn(totalConsumedCol).width = 12;
   ws.getColumn(consumptionAmtCol).width = 14;
   ws.getColumn(deliveryCol).width = 11;
@@ -157,6 +165,11 @@ function buildSheet(
   ws.getCell(2, 1).value = `${sheetTitle} `;
   ws.getCell(2, 1).font = titleFont;
   ws.getRow(2).height = 25;
+  {
+    ws.getCell(1, 1).value =
+      `Period: ${options.periodLabel}${sortLabel ? `   ·   Sorted by: ${sortLabel}` : ""}`;
+    ws.getCell(1, 1).font = { ...bodyFont, italic: true, color: { argb: "FF595959" } };
+  }
 
   // ── Row 3/4: headers ──
   const headerRow = 3;
@@ -184,13 +197,14 @@ function buildSheet(
   // Daily consumption header spans the day columns; day numbers go in subRow
   ws.mergeCells(headerRow, DAILY_START_COL, headerRow, dailyEndCol);
   const dailyHeaderCell = ws.getCell(headerRow, DAILY_START_COL);
-  dailyHeaderCell.value = `${monthYearLabel(selectedMonth)} - Daily Consumption`;
+  dailyHeaderCell.value = period.heading;
   dailyHeaderCell.font = headerFont;
   dailyHeaderCell.alignment = headerCenter;
 
   for (let d = 1; d <= numDays; d++) {
     const cell = ws.getCell(subRow, DAILY_START_COL + d - 1);
-    cell.value = d;
+    const label = period.labels[d - 1];
+    cell.value = /^\d+$/.test(label) ? Number(label) : label;
     cell.font = { ...bodyFont, size: 9 };
     cell.alignment = { horizontal: "center" };
   }
@@ -205,10 +219,11 @@ function buildSheet(
   ws.getRow(subRow).height = 13;
 
   // ── Data rows ──
+  // Rows arrive already ordered by the sort chosen on the report page
+  // (name, most consumed, …), so they're written as-is.
   let r = subRow + 1;
-  const sortedRows = [...category.rows].sort((a, b) => a.name.localeCompare(b.name));
 
-  for (const row of sortedRows) {
+  for (const row of category.rows) {
     ws.getCell(r, 1).value = row.name;
     ws.getCell(r, 2).value = row.itemCode;
     ws.getCell(r, 3).value = row.brand;
@@ -218,7 +233,7 @@ function buildSheet(
     ws.getCell(r, 6).value = row.beginningInventory;
 
     for (let d = 0; d < numDays; d++) {
-      const qty = row.dailyConsumption[d] ?? 0;
+      const qty = row.periodConsumption[d] ?? 0;
       const cell = ws.getCell(r, DAILY_START_COL + d);
       if (qty > 0) cell.value = qty;
       cell.alignment = { horizontal: "center" };
@@ -349,7 +364,8 @@ file.write(new Uint8Array(buffer as ArrayBuffer));
 
 export async function exportMonthlyReportExcel(
   categories: ExcelExportCategory[],
-  selectedMonth: string,
+  period: ExcelPeriodColumns,
+  options: ExcelExportOptions,
 ) {
   if (Platform.OS !== "web") {
     console.warn("Monthly report export is web-only — skipping on native.");
@@ -365,10 +381,10 @@ export async function exportMonthlyReportExcel(
 
   for (const category of categories) {
     if (category.rows.length === 0) continue;
-    buildSheet(wb, category, selectedMonth);
+    buildSheet(wb, category, period, options);
   }
 
-  const fileLabel = monthYearLabel(selectedMonth).replace(/\s+/g, "_");
+  const fileLabel = options.fileKey;
   const fileName = `Office_Consumables_Monitoring_-_${fileLabel}.xlsx`;
 
   await saveOnWeb(wb, fileName);

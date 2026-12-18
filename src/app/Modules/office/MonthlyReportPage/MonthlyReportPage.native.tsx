@@ -10,6 +10,8 @@ import {
   prevMonth,
   nextMonth,
   isFutureMonth,
+  SORT_OPTIONS,
+  PERIOD_OPTIONS,
   type MonthlyItemRow,
 } from "./useMonthlyReportData";
 
@@ -122,8 +124,13 @@ export default function MonthlyReportPage({ user }: Props) {
   const {
     selectedMonth,
     setSelectedMonth,
+    periodMode,
+    setPeriodMode,
+    periodLabel,
     activeTab,
     setActiveTab,
+    sortBy,
+    setSortBy,
     loading,
     refreshing,
     error,
@@ -150,11 +157,45 @@ export default function MonthlyReportPage({ user }: Props) {
         Monthly consumables report
       </Text>
       <Text style={{ color: theme.subtext, fontSize: 12, marginTop: 2, marginBottom: 14 }}>
-        {monthLabel(selectedMonth)}
+        {periodLabel}
         {refreshing ? " · Refreshing…" : ""}
       </Text>
 
-      {/* Month selector */}
+      {/* Period presets (custom date range is available on the web page) */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {PERIOD_OPTIONS.filter((opt) => opt.value !== "custom").map((opt) => {
+            const active = periodMode === opt.value;
+            return (
+              <TouchableOpacity
+                key={opt.value}
+                onPress={() => setPeriodMode(opt.value)}
+                style={{
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  borderRadius: 999,
+                  backgroundColor: active ? theme.primary : theme.surface,
+                  borderWidth: 1,
+                  borderColor: active ? theme.primary : theme.border,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "600",
+                    color: active ? (theme.primaryText ?? "#fff") : theme.subtext,
+                  }}
+                >
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </ScrollView>
+
+      {/* Month selector (single-month mode) */}
+      {periodMode === "month" && (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 14 }}>
         <TouchableOpacity
           onPress={() => setSelectedMonth(prevMonth(selectedMonth))}
@@ -184,6 +225,7 @@ export default function MonthlyReportPage({ user }: Props) {
           <Text style={{ color: theme.text, fontSize: 16 }}>›</Text>
         </TouchableOpacity>
       </View>
+      )}
 
       {error ? (
         <View style={{ backgroundColor: "#fef2f2", borderRadius: 8, padding: 10, marginBottom: 12 }}>
@@ -230,6 +272,40 @@ export default function MonthlyReportPage({ user }: Props) {
                   }}
                 >
                   {tab.label} ({tabCounts[tab.value] ?? 0})
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </ScrollView>
+
+      {/* Sort */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Text style={{ color: theme.subtext, fontSize: 12, fontWeight: "600" }}>Sort:</Text>
+          {SORT_OPTIONS.map((opt) => {
+            const active = sortBy === opt.value;
+            return (
+              <TouchableOpacity
+                key={opt.value}
+                onPress={() => setSortBy(opt.value)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                  backgroundColor: active ? theme.primarySubtle ?? theme.surface : theme.surface,
+                  borderWidth: 1,
+                  borderColor: active ? theme.primary : theme.border,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: "600",
+                    color: active ? theme.primarySubtleText ?? theme.primary : theme.subtext,
+                  }}
+                >
+                  {opt.label}
                 </Text>
               </TouchableOpacity>
             );

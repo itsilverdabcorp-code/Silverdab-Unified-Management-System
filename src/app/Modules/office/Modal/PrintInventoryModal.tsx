@@ -2,10 +2,21 @@ import React, { useMemo, useRef } from "react";
 import { OfficeInventoryItem } from "../../../../../types";
 import { useTheme } from "../../../../theme/ThemeContext";
 import { STOCK_STATUS_STYLE } from "../OfficeInventoryPage/useOfficeInventoryData";
+import {
+  groupByCategory,
+  printBadge,
+  printBaseCss,
+  printCategoryColor,
+  printSectionLabel,
+  PRINT_COLORS,
+} from "./printTheme";
 
 // ─── Printable document ───────────────────────────────────────────────────
 // The preview iframe and the actual print use the same HTML, so what you
 // see in the preview is exactly what comes out of the printer.
+// Items are grouped into one section per category (same layout as the
+// Monthly Report printout) and the ink-saving style from printTheme is used:
+// coloured text and thin lines only, no solid fills.
 // Price is intentionally left out.
 
 const escapeHtml = (value: unknown) =>
@@ -16,6 +27,67 @@ const escapeHtml = (value: unknown) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+const COL_COUNT = 7;
+/** Shared column widths so every section lines up. */
+const COLGROUP = `<colgroup>${[5, 14, 33, 20, 9, 8, 11]
+  .map((w) => `<col style="width:${w}%" />`)
+  .join("")}</colgroup>`;
+
+function statusCounts(items: OfficeInventoryItem[]) {
+  return {
+    low: items.filter((i) => i.stockStatus === "low_stock").length,
+    out: items.filter((i) => i.stockStatus === "out_of_stock").length,
+  };
+}
+
+function countSummary(items: OfficeInventoryItem[]): string {
+  const { low, out } = statusCounts(items);
+  const parts = [`${items.length} item${items.length === 1 ? "" : "s"}`];
+  if (low) parts.push(`<span class="amber">${low} low</span>`);
+  if (out) parts.push(`<span class="red">${out} out</span>`);
+  return parts.join(" · ");
+}
+
+function buildRow(item: OfficeInventoryItem, i: number): string {
+  const s = STOCK_STATUS_STYLE[item.stockStatus];
+  const stockClass =
+    item.stockStatus === "out_of_stock" ? "red" : item.stockStatus === "low_stock" ? "amber" : "";
+  return `<tr>
+    <td class="num">${i + 1}</td>
+    <td class="code">${escapeHtml(item.itemCode)}</td>
+    <td>${escapeHtml(item.name)}</td>
+    <td>${escapeHtml(item.brand || "—")}</td>
+    <td>${escapeHtml(item.unit)}</td>
+    <td class="n strong ${stockClass}">${escapeHtml(item.currentStock)}</td>
+    <td>${printBadge(escapeHtml(s.label), s.text)}</td>
+  </tr>`;
+}
+
+function buildSection(category: string, items: OfficeInventoryItem[]): string {
+  return `
+  <table class="section" style="--cat:${printCategoryColor(category)}">
+    ${COLGROUP}
+    <thead>
+      <tr><th colspan="${COL_COUNT}" class="section-title">
+        ${escapeHtml(printSectionLabel(category).toUpperCase())}
+        <span class="section-count">${countSummary(items)}</span>
+      </th></tr>
+      <tr>
+        <th>#</th>
+        <th>Item Code</th>
+        <th>Item Name</th>
+        <th>Brand</th>
+        <th>Unit</th>
+        <th class="n">Stock</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${items.map(buildRow).join("")}
+    </tbody>
+  </table>`;
+}
+
 export function buildInventoryPrintHtml(items: OfficeInventoryItem[], title: string) {
   const printedOn = new Date().toLocaleString("en-PH", {
     year: "numeric",
@@ -25,57 +97,36 @@ export function buildInventoryPrintHtml(items: OfficeInventoryItem[], title: str
     minute: "2-digit",
   });
 
-  const rows = items
-    .map((item, i) => {
-      const s = STOCK_STATUS_STYLE[item.stockStatus];
-      return `<tr>
-        <td class="num">${i + 1}</td>
-        <td class="code">${escapeHtml(item.itemCode)}</td>
-        <td>${escapeHtml(item.name)}</td>
-        <td>${escapeHtml(item.brand || "—")}</td>
-        <td>${escapeHtml(item.unit)}</td>
-        <td class="stock">${escapeHtml(item.currentStock)}</td>
-        <td><span class="badge" style="background:${s.bg};color:${s.text}">${escapeHtml(s.label)}</span></td>
-      </tr>`;
-    })
-    .join("");
+  // Rows keep the order they came in (the page's sort) inside each section.
+  const groups = groupByCategory(items);
+  const sections = groups.map(([c, list]) => buildSection(c, list)).join("");
+
+  const { low, out } = statusCounts(items);
+  const grandTotal =
+    groups.length > 1
+      ? `
+  <table class="grand">
+    <tbody>
+      <tr>
+        <td>TOTAL · ${items.length} items in ${groups.length} categories</td>
+        <td class="n">
+          <span style="color:${PRINT_COLORS.green}">${items.length - low - out} in stock</span> ·
+          <span class="amber">${low} low</span> ·
+          <span class="red">${out} out of stock</span>
+        </td>
+      </tr>
+    </tbody>
+  </table>`
+      : "";
 
   return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
-<style>
-  @page { size: A4 portrait; margin: 12mm; }
-  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; color: #111827; font-size: 11px; }
-  .page { background: #fff; }
-  .header { display: flex; justify-content: space-between; align-items: flex-end;
-            border-bottom: 2px solid #111827; padding-bottom: 8px; margin-bottom: 12px; }
-  h1 { font-size: 18px; margin: 0; }
-  .sub { color: #4b5563; font-size: 11px; margin-top: 2px; }
-  .meta { text-align: right; color: #4b5563; font-size: 10px; line-height: 1.5; }
-  table { width: 100%; border-collapse: collapse; }
-  thead { display: table-header-group; }
-  tr { page-break-inside: avoid; break-inside: avoid; }
-  th { background: #f3f4f6; text-align: left; font-size: 10px; text-transform: uppercase;
-       letter-spacing: .03em; color: #374151; padding: 6px 8px; border: 1px solid #d1d5db; }
-  td { padding: 5px 8px; border: 1px solid #e5e7eb; vertical-align: middle; }
-  tbody tr:nth-child(even) td { background: #fafafa; }
-  td.num { width: 32px; text-align: center; color: #6b7280; }
-  td.code { white-space: nowrap; color: #374151; }
-  td.stock { text-align: right; font-weight: 600; width: 60px; }
-  th.stock { text-align: right; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px;
-           font-weight: 600; white-space: nowrap; }
-  .empty { text-align: center; color: #6b7280; padding: 24px; }
-
-  @media screen {
-    html { background: #e5e7eb; }
-    body { padding: 24px 0; }
-    .page { width: 210mm; min-height: 297mm; margin: 0 auto; padding: 12mm;
-            box-shadow: 0 2px 12px rgba(0,0,0,.15); }
-  }
+<style>${printBaseCss("portrait")}
+  table.section { table-layout: fixed; }
+  td { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -86,26 +137,12 @@ export function buildInventoryPrintHtml(items: OfficeInventoryItem[], title: str
         <div class="sub">Inventory stock list</div>
       </div>
       <div class="meta">
-        Printed: ${escapeHtml(printedOn)}<br />
-        Total items: ${items.length}
+        Printed: <b>${escapeHtml(printedOn)}</b><br />
+        Total items: <b>${items.length}</b>
       </div>
     </div>
-    <table>
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Item Code</th>
-          <th>Item Name</th>
-          <th>Brand</th>
-          <th>Unit</th>
-          <th class="stock">Stock</th>
-          <th>Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rows || `<tr><td colspan="7" class="empty">No items to print.</td></tr>`}
-      </tbody>
-    </table>
+    ${sections || `<table><tbody><tr><td class="empty">No items to print.</td></tr></tbody></table>`}
+    ${grandTotal}
   </div>
 </body>
 </html>`;
