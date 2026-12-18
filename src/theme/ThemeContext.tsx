@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { useColorScheme } from "react-native";
+import { Platform, useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const THEME_KEY = "user_theme_preference";
@@ -166,6 +166,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       : themeMode;
 
   const theme = resolvedMode === "dark" ? darkTheme : lightTheme;
+
+  // Web only: tell the browser which mode the app is in, so built-in
+  // controls it draws itself (date-picker calendars, <select> dropdown
+  // lists, scrollbars, the calendar icon) follow the app theme.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    document.documentElement.style.colorScheme = resolvedMode;
+  }, [resolvedMode]);
 
   const contextValue = React.useMemo(
     () => ({ theme, themeMode, setThemeMode }),
